@@ -269,7 +269,7 @@ Dieses Skript baut eine einzelne Release-Hardware-Version unter Berücksichtigun
 
 #### **Build-ReleaseJson.ps1**
 
-Dieses Skript wird von den drei vorigen Skripten aufgerufen und pflegt `release/data/openknx-release.json`, eine maschinenlesbare Beschreibung des Releases neben der `content.xml`: Applikations-ID, Name, Release-Kennung, Version, Build-Zeitpunkt sowie je Firmware `DEVICE_ID`/`DEVICE_NAME` (aus der vom Build erzeugten `.pio/build/<env>/openknx-build.json`), Prozessor, Feature-Set, Upload-Wege und Firmware-Pfade. Fehler darin brechen den Build nicht ab, sondern werden nur als Warnung ausgegeben.
+Dieses Skript wird von den drei vorigen Skripten aufgerufen und pflegt `release/data/openknx-release.json`, eine maschinenlesbare Beschreibung des Releases neben der `content.xml`: Applikations-ID, Typ (`release` oder `dev`), `buildSuffixText` und Beta-Kennzeichen aus `op:ETS`, Version, Build-Zeitpunkt sowie unter `binaries` je Firmware `DEVICE_ID`/`DEVICE_NAME`/`DEVICE_NR` (aus der vom Build erzeugten `.pio/build/<env>/openknx-build.json`), Prozessor, Feature-Set, Upload-Wege und Firmware-Pfade. Eine `DEVICE_ID` ohne Gerätedatei in `lib/OGM-HardwareConfig/devices/` wird als Warnung gemeldet. Liegt im Projekt eine `openknx-app.json` (eine Applikation oder eine Liste `applications`), kommt der Typ aus der Variante mit der Applikations-ID des Builds, und diese Applikation (ohne ihre Varianten) wird als `application` eingebettet, damit das Release sich selbst beschreibt; ohne sie stehen dort `productName` aus `op:ETS` und der Typ aus `BuildSuffix` (Endung `-Dev` = `dev`). Probleme brechen den Build nicht ab: Fehler führen zu einer Datei ohne `application`, Abweichungen von `op:ETS` werden als Warnung ausgegeben.
 
 #### **Readme-Release.txt**
 

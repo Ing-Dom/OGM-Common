@@ -1,24 +1,30 @@
 # This script maintains release/data/openknx-release.json, a machine readable
 # description of the release next to content.xml. It is called in three steps:
-#    Build-ReleaseJson.ps1 Init -AppName <name> -Label <release-indication> -EtsXml <src/xml-file>
+#    Build-ReleaseJson.ps1 Init -AppRelease <appRelease> -EtsXml <src/xml-file>
 #        from Build-Release-Preprocess.ps1, creates the file
 #    Build-ReleaseJson.ps1 AddProduct -PioEnv <pio-environment> -ProductName <product-name> ...
-#        from Build-Step.ps1, appends one firmware product
+#        from Build-Step.ps1, appends one firmware build to "binaries"
 #    Build-ReleaseJson.ps1 Finish -Version <app-version>
 #        from Build-Release-Postprocess.ps1, adds appId, version and build time
 #
-# A variant is identified by its AppId, its label is "release" or "dev". Beta is not a variant
-# but the state of a version, marked by ApplicationName ending with "-Beta" in op:ETS.
+# A release always belongs to one variant, identified by its AppId (MAIN_OpenKnxId << 8 |
+# MAIN_ApplicationNumber in include/knxprod.h). A variant has a type ("release" or "dev") and
+# is shown like in the ETS as ProductName + BuildSuffixText; buildSuffixText is taken from op:ETS
+# of the ETS xml. Beta is not a variant but the state of a version, marked by ApplicationName
+# ending with "-Beta" in op:ETS.
 #
-# If the project contains openknx-app.json, appName and label are taken from the variant
-# with the AppId of include/knxprod.h, i.e.
-#    "title": "RaumController",
-#    "variants": { "0xA012": { "label": "release" }, "0xA011": { "label": "dev", "name": "..." } }
-# (name defaults to title). Deviations from op:ETS in the ETS xml (ProductName, BuildSuffix)
-# are reported. Without openknx-app.json, appName is -AppName and label is derived from
-# BuildSuffix (none = release), or -Label if op:ETS is not available.
+# If the project contains openknx-app.json, the application whose variants contain the AppId is
+# embedded as "application" (without the header and without variants) and the type is taken
+# from its variant, i.e.
+#    "name": "RaumController", "productName": "RaumController", ...
+#    "variants": { "0xA012": { "type": "release" }, "0xA011": { "type": "dev" } }
+# A repository with several applications lists them in "applications" instead. Without
+# openknx-app.json, or if it has errors, there is no "application": productName is taken from
+# op:ETS and the type from BuildSuffix (ending with "-Dev" = dev, otherwise release), or from
+# -AppRelease if op:ETS is not readable.
 #
-# Problems are only reported as warnings, this script never fails a build.
+# Problems are reported as ERROR (openknx-release.json is written without "application") or
+# WARNING (data is written, but contradicts op:ETS or the rules). This script never fails a build.
 #
 # This file does not require any changes and is project-independent.
 
@@ -28,8 +34,7 @@ param (
   [string]$Step,
 
   # Init
-  [string]$AppName,
-  [string]$Label,
+  [string]$AppRelease,
   [string]$EtsXml,
 
   # AddProduct
@@ -55,16 +60,23 @@ $releaseJson = "release/data/openknx-release.json"
 $buildInfo = ".pio/build/$PioEnv/openknx-build.json"
 $knxprodHeader = "include/knxprod.h"
 $appJson = "openknx-app.json"
+$devicesDir = "lib/OGM-HardwareConfig/devices"
 if (![string]::IsNullOrEmpty($ProjectDir)) {
   $releaseJson = Join-Path $ProjectDir $releaseJson
   $buildInfo = Join-Path $ProjectDir $buildInfo
   $knxprodHeader = Join-Path $ProjectDir $knxprodHeader
   $appJson = Join-Path $ProjectDir $appJson
+  $devicesDir = Join-Path $ProjectDir $devicesDir
   if (![string]::IsNullOrEmpty($EtsXml)) { $EtsXml = Join-Path $ProjectDir $EtsXml }
 }
 
 function Write-Warn($text) {
   Write-Host "WARNING: $text" -ForegroundColor Yellow
+}
+
+function Write-Err($text) {
+  Write-Host "ERROR: $text" -ForegroundColor Red
+  Write-Host "       $releaseJson is written without application data" -ForegroundColor Red
 }
 
 function Read-ReleaseJson {
@@ -74,7 +86,7 @@ function Read-ReleaseJson {
 function Write-ReleaseJson($content) {
   # UTF-8 without BOM, independent of the PowerShell version
   $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($releaseJson)
-  $text = ($content | ConvertTo-Json -Depth 5) + "`n"
+  $text = ($content | ConvertTo-Json -Depth 10) + "`n"
   [System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))
 }
 
@@ -109,71 +121,112 @@ function Get-EtsAttributes {
   return $result
 }
 
-# returns the label derived from BuildSuffix of op:ETS (none = release) or $null
-function Get-SuffixLabel($ets) {
+# returns an attribute of op:ETS, "" if not set, $null if op:ETS is unknown or the value is a placeholder
+function Get-EtsValue($ets, $name) {
   if ($null -eq $ets) { return $null }
-  $suffix = $ets["BuildSuffix"]
-  if ($null -eq $suffix) { $suffix = "" }
-  if ($suffix.Contains("%")) { return $null }
-  $suffixLabel = $suffix.TrimStart("-").ToLowerInvariant()
-  if ($suffixLabel -eq "") { $suffixLabel = "release" }
-  return $suffixLabel
+  $value = $ets[$name]
+  if ($null -eq $value) { return "" }
+  if ($value.Contains("%")) { return $null }
+  return $value
+}
+
+# returns the type derived from a BuildSuffix or appRelease: ending with "dev" = dev, otherwise release
+function Get-TypeOf($text) {
+  if ($text.EndsWith("dev", [System.StringComparison]::OrdinalIgnoreCase)) { return "dev" }
+  return "release"
 }
 
 # returns $true if ApplicationName of op:ETS (default ProductName) ends with "-Beta", $null if unknown
 function Get-BetaState($ets) {
-  if ($null -eq $ets) { return $null }
-  $applicationName = $ets["ApplicationName"]
-  if ($null -eq $applicationName) { $applicationName = $ets["ProductName"] }
-  if ($null -eq $applicationName -or $applicationName.Contains("%")) { return $null }
+  $applicationName = Get-EtsValue $ets "ApplicationName"
+  if ($applicationName -eq "") { $applicationName = Get-EtsValue $ets "ProductName" }
+  if ([string]::IsNullOrEmpty($applicationName)) { return $null }
   return $applicationName.EndsWith("-Beta", [System.StringComparison]::OrdinalIgnoreCase)
 }
 
-# returns @{ appName; label } from the variant in openknx-app.json matching the AppId of
-# include/knxprod.h, reports deviations from op:ETS; $null if no variant applies
+# returns the AppIds of the variants of an application as @{ <int> = <variant> }
+function Get-Variants($application) {
+  $result = @{}
+  if ($application.variants) {
+    foreach ($property in $application.variants.PSObject.Properties) {
+      try { $result[[Convert]::ToInt32($property.Name, 16)] = $property.Value }
+      catch { Write-Warn "variant '$($property.Name)' in $appJson is not an AppId like 0xA012" }
+    }
+  }
+  return $result
+}
+
+# returns @{ type; application } for the application in openknx-app.json whose variants contain the
+# AppId of include/knxprod.h, or $null after an ERROR; reports deviations from op:ETS as warnings
 function Get-AppVariant($ets) {
-  $app = Get-Content -Path $appJson -Raw -Encoding UTF8 | ConvertFrom-Json
+  try { $app = Get-Content -Path $appJson -Raw -Encoding UTF8 | ConvertFrom-Json }
+  catch { Write-Err "$appJson is no valid JSON: $_"; return $null }
+  $applications = @($app)
+  if ($null -ne $app.applications) { $applications = @($app.applications) }
   $appId = Get-AppId
   if ($null -eq $appId) {
-    Write-Warn "$appJson not applied, MAIN_OpenKnxId/MAIN_ApplicationNumber not found in $knxprodHeader"
+    Write-Err "MAIN_OpenKnxId/MAIN_ApplicationNumber not found in $knxprodHeader, the variant in $appJson is unknown"
     return $null
   }
   $appIdText = "0x{0:X4}" -f $appId
-  $variant = $null
-  if ($app.variants) {
-    foreach ($property in $app.variants.PSObject.Properties) {
-      if ([Convert]::ToInt32($property.Name, 16) -eq $appId) { $variant = $property.Value }
+
+  # several applications: name unique, every AppId in exactly one application
+  $names = @{}
+  $owner = @{}
+  foreach ($application in $applications) {
+    if ($application.name) {
+      if ($names.ContainsKey($application.name)) { Write-Err "name '$($application.name)' occurs twice in $appJson"; return $null }
+      $names[$application.name] = $true
+    }
+    foreach ($id in (Get-Variants $application).Keys) {
+      if ($owner.ContainsKey($id)) { Write-Err ("AppId 0x{0:X4} occurs in more than one application in $appJson" -f $id); return $null }
+      $owner[$id] = $application
     }
   }
-  if ($null -eq $variant) {
-    Write-Warn "AppId $appIdText from $knxprodHeader is missing in variants of $appJson"
+  if (!$owner.ContainsKey($appId)) {
+    Write-Err "AppId $appIdText from $knxprodHeader is missing in variants of $appJson"
     return $null
   }
-  $result = @{ appName = $variant.name; label = $variant.label }
-  if ([string]::IsNullOrEmpty($result.appName)) { $result.appName = $app.title }
-  if ([string]::IsNullOrEmpty($result.appName)) { Write-Warn "$appJson has neither name for variant $appIdText nor title" }
-  if ([string]::IsNullOrEmpty($result.label)) { Write-Warn "$appJson has no label for variant $appIdText" }
-  elseif ($result.label -eq "beta") {
-    Write-Warn "label 'beta' of variant $appIdText in ${appJson}: beta is not a variant, mark the version by ApplicationName ending with '-Beta' in op:ETS"
+  $selected = $owner[$appId]
+  $variant = (Get-Variants $selected)[$appId]
+  foreach ($field in @("name", "productName")) {
+    if ([string]::IsNullOrEmpty($selected.$field)) { Write-Err "$appJson has no $field"; return $null }
+  }
+  $variantType = $variant.type
+  if ([string]::IsNullOrEmpty($variantType)) { Write-Err "$appJson has no type for variant $appIdText"; return $null }
+  if ($variantType -eq "beta") {
+    Write-Err "type 'beta' of variant $appIdText in ${appJson}: beta is not a variant, mark the version by ApplicationName ending with '-Beta' in op:ETS"
+    return $null
+  }
+  if (@("release", "dev") -cnotcontains $variantType) { Write-Err "type '$variantType' of variant $appIdText in $appJson is not release or dev"; return $null }
+  foreach ($property in $variant.PSObject.Properties) {
+    if ($property.Name -cne "type") {
+      Write-Warn "unknown field '$($property.Name)' of variant $appIdText in ${appJson}: name and text of a variant are BuildSuffix and BuildSuffixText in op:ETS"
+    }
+  }
+  if ($null -eq $ets) {
+    Write-Err "op:ETS not found in '$EtsXml', beta state and buildSuffixText unknown"
+    return $null
   }
 
-  if ($null -eq $ets) {
-    Write-Warn "op:ETS not found in '$EtsXml', ProductName and BuildSuffix not checked against $appJson"
-    return $result
+  # application data: everything but the header and the variants
+  $application = [ordered]@{}
+  foreach ($property in $selected.PSObject.Properties) {
+    if (@('$schema', 'OpenKnxContentType', 'OpenKnxFormatVersion', 'variants') -notcontains $property.Name) {
+      $application[$property.Name] = $property.Value
+    }
   }
-  # ETS shows ProductName with BuildSuffixText, the label corresponds to BuildSuffix (none = release)
-  $productName = $ets["ProductName"]
-  if ($productName -and !$productName.Contains("%") -and $result.appName -and $productName -cne $result.appName) {
-    Write-Warn "ProductName '$productName' in $EtsXml differs from name '$($result.appName)' of variant $appIdText in $appJson"
+
+  # ETS shows ProductName with BuildSuffixText; BuildSuffix ends with "-Dev" exactly for type dev
+  $productName = Get-EtsValue $ets "ProductName"
+  if ($productName -and $productName -cne $selected.productName) {
+    Write-Warn "ProductName '$productName' in $EtsXml differs from productName '$($selected.productName)' in $appJson"
   }
-  $suffixLabel = Get-SuffixLabel $ets
-  if ($suffixLabel -eq "beta") {
-    Write-Warn "BuildSuffix '$($ets["BuildSuffix"])' in ${EtsXml}: beta is not a variant, mark the version by ApplicationName ending with '-Beta' in op:ETS"
+  $buildSuffix = Get-EtsValue $ets "BuildSuffix"
+  if ($null -ne $buildSuffix -and (Get-TypeOf $buildSuffix) -ne $variantType) {
+    Write-Warn "BuildSuffix '$buildSuffix' in $EtsXml does not match type '$variantType' of variant $appIdText in ${appJson}: it ends with '-Dev' exactly for type dev"
   }
-  elseif ($suffixLabel -and $result.label -and $result.label -ne "beta" -and $suffixLabel -ne $result.label.ToLowerInvariant()) {
-    Write-Warn "BuildSuffix '$($ets["BuildSuffix"])' in $EtsXml does not match label '$($result.label)' of variant $appIdText in $appJson"
-  }
-  return $result
+  return @{ type = $variantType; application = $application }
 }
 
 try {
@@ -182,25 +235,33 @@ try {
       $ets = $null
       try { $ets = Get-EtsAttributes }
       catch { Write-Warn "op:ETS in '$EtsXml' could not be read: $_" }
-      $suffixLabel = Get-SuffixLabel $ets
-      if ($suffixLabel) { $Label = $suffixLabel }
+      $variant = $null
       if (Test-Path -Path $appJson -PathType Leaf) {
-        try {
-          $variant = Get-AppVariant $ets
-          if ($variant) {
-            if ($variant.appName) { $AppName = $variant.appName }
-            if ($variant.label) { $Label = $variant.label }
-          }
-        }
-        catch {
-          Write-Warn "$appJson could not be evaluated: $_"
-        }
+        try { $variant = Get-AppVariant $ets }
+        catch { $variant = $null; Write-Err "$appJson could not be evaluated: $_" }
       }
-      $release = [ordered]@{ formatVersion = 1; appName = $AppName; label = $Label }
+      $release = [ordered]@{ OpenKnxContentType = "OpenKNX/Release"; OpenKnxFormatVersion = "v0.1.0" }
+      if ($null -eq $variant) {
+        $productName = Get-EtsValue $ets "ProductName"
+        if ($productName) { $release.productName = $productName }
+      }
+      $buildSuffix = Get-EtsValue $ets "BuildSuffix"
+      if ($buildSuffix -ieq "-Beta") {
+        Write-Warn "BuildSuffix '-Beta' in ${EtsXml}: beta is not a variant. Mark a beta version by ApplicationName ending with '-Beta' in op:ETS; mark a separate variant (own AppId) by BuildSuffix '-Dev' or its type in $appJson, otherwise it gets type release"
+      }
+      if ($variant) { $release.type = $variant.type }
+      elseif ($null -ne $buildSuffix) { $release.type = Get-TypeOf $buildSuffix }
+      else { $release.type = Get-TypeOf "$AppRelease" }
+      $buildSuffixText = Get-EtsValue $ets "BuildSuffixText"
+      if ($null -ne $buildSuffixText) { $release.buildSuffixText = $buildSuffixText }
       $beta = Get-BetaState $ets
       if ($null -ne $beta) { $release.beta = $beta }
-      $release.products = @()
+      if ($variant) { $release.application = $variant.application }
+      $release.binaries = @()
       Write-ReleaseJson $release
+      if (!(Test-Path -Path $devicesDir -PathType Container)) {
+        Write-Host "NOTE: $devicesDir not found (older OGM-HardwareConfig), the DEVICE_IDs of the binaries are not checked"
+      }
       Write-Host "Created $releaseJson" -ForegroundColor Blue
     }
     "AddProduct" {
@@ -210,9 +271,13 @@ try {
         $info = Get-Content -Path $buildInfo -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($info.deviceId) { $product.deviceId = $info.deviceId }
         if ($info.deviceName) { $product.deviceName = $info.deviceName }
+        if ($info.deviceNr) { $product.deviceNr = $info.deviceNr }
       }
       if (!$product.Contains("deviceId")) {
-        Write-Host "No DEVICE_ID known for $PioEnv, $ProductName is listed without deviceId/deviceName in $releaseJson"
+        Write-Warn "no DEVICE_ID known for $PioEnv, $ProductName is listed without deviceId in $releaseJson"
+      }
+      elseif ((Test-Path -Path $devicesDir -PathType Container) -and !(Test-Path -Path (Join-Path $devicesDir "$($product.deviceId).json") -PathType Leaf)) {
+        Write-Warn "DEVICE_ID '$($product.deviceId)' of $ProductName ($PioEnv) is not registered in $devicesDir"
       }
       $product.processor = $Processor
       $product.featureSet = $FeatureSet
@@ -223,25 +288,26 @@ try {
       $product.firmware = "$FirmwareDir/$FirmwareName"
       if ($WithIP) { $product.ota = "$FirmwareDir/$OtaName" }
       $release = Read-ReleaseJson
-      $release.products = @($release.products) + @($product)
+      $release.binaries = @($release.binaries) + @($product)
       Write-ReleaseJson $release
     }
     "Finish" {
       $json = Read-ReleaseJson
-      $release = [ordered]@{ formatVersion = $json.formatVersion }
+      $release = [ordered]@{ OpenKnxContentType = $json.OpenKnxContentType; OpenKnxFormatVersion = $json.OpenKnxFormatVersion }
       $appId = Get-AppId
       if ($null -ne $appId) {
         $release.appId = "0x{0:X4}" -f $appId
       }
       else {
-        Write-Host "MAIN_OpenKnxId/MAIN_ApplicationNumber not found in $knxprodHeader, $releaseJson has no appId"
+        Write-Warn "MAIN_OpenKnxId/MAIN_ApplicationNumber not found in $knxprodHeader, $releaseJson has no appId"
       }
-      $release.appName = $json.appName
-      $release.label = $json.label
-      if ($null -ne $json.beta) { $release.beta = $json.beta }
+      foreach ($field in @("productName", "type", "buildSuffixText", "beta")) {
+        if ($null -ne $json.$field) { $release.$field = $json.$field }
+      }
       $release.version = $Version
       $release.built = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-      $release.products = @($json.products)
+      if ($null -ne $json.application) { $release.application = $json.application }
+      $release.binaries = @($json.binaries)
       Write-ReleaseJson $release
       Write-Host "Finished $releaseJson" -ForegroundColor Blue
     }

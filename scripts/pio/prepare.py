@@ -172,14 +172,15 @@ print()
 
 # ── Device identity ───────────────────────────────────────────────────────
 #
-# Writes .pio/build/<env>/openknx-build.json with the DEVICE_ID / DEVICE_NAME
-# the firmware is built for; Build-ReleaseJson.ps1 copies them into
+# Writes .pio/build/<env>/openknx-build.json with the DEVICE_ID / DEVICE_NAME /
+# DEVICE_NR the firmware is built for; Build-ReleaseJson.ps1 copies them into
 # release/data/openknx-release.json. The values are resolved exactly like the
-# firmware sees them: the preprocessor of the active toolchain expands DEVICE_ID
-# and DEVICE_NAME with the env's defines and include paths over include/hardware.h
+# firmware sees them: the preprocessor of the active toolchain expands DEVICE_ID,
+# DEVICE_NAME and DEVICE_NR with the env's defines and include paths over include/hardware.h
 # (which pulls in the OGM-HardwareConfig headers and may define DEVICE_ID itself). A textual scan
 # of the headers is not an option, the nested #ifdef blocks decide which
-# definition applies. Envs without a DEVICE_ID get an empty object. Any problem
+# definition applies. Envs without a DEVICE_ID get an empty object; deviceNr is
+# only written if DEVICE_NR is defined (as "0x" and 4 hex digits). Any problem
 # here is only reported, it never fails the build.
 
 def _generate_openknx_build_json():
@@ -213,17 +214,23 @@ def _generate_openknx_build_json():
         cmd = [projenv.WhereIs(cxx) or cxx, "-x", "c++", "@" + rsp_path, "-E", "-P", "-"]
         # the markers get the macros expanded, so DEVICE_ID PREFIX_ID "-X" style
         # definitions come out as adjacent string literals and are joined here
-        snippet = "#include <hardware.h>\nOPENKNX_MARK_deviceId DEVICE_ID\nOPENKNX_MARK_deviceName DEVICE_NAME\n"
+        snippet = "#include <hardware.h>\nOPENKNX_MARK_deviceId DEVICE_ID\nOPENKNX_MARK_deviceName DEVICE_NAME\nOPENKNX_MARK_deviceNr DEVICE_NR\n"
         result = subprocess.run(cmd, input=snippet, capture_output=True,
                                 encoding="utf-8", errors="replace", env=projenv["ENV"], cwd=projenv.subst("$PROJECT_DIR"))
         if result.returncode != 0:
             print("{}  Preprocessing hardware.h failed: {}{}".format(console_color.YELLOW, result.stderr.strip(), console_color.END))
         for key, value in re.findall(r'^OPENKNX_MARK_(\w+) (.*)$', result.stdout, re.MULTILINE):
+            if key == "deviceNr":
+                # numeric define; stays the bare name DEVICE_NR if it is not defined
+                number = re.fullmatch(r"\(*\s*(0[xX][0-9A-Fa-f]+|[0-9]+)[uUlL]*\s*\)*", value.strip())
+                if number:
+                    build_info[key] = "0x{:04X}".format(int(number.group(1), 0))
+                continue
             literals = re.findall(r'"((?:[^"\\]|\\.)*)"', value)
             if literals:
                 build_info[key] = "".join(literals)
         if build_info:
-            print("{}  Device: {} ({}){}".format(console_color.CYAN, build_info.get("deviceName"), build_info.get("deviceId"), console_color.END))
+            print("{}  Device: {} ({}, {}){}".format(console_color.CYAN, build_info.get("deviceName"), build_info.get("deviceId"), build_info.get("deviceNr", "no DEVICE_NR"), console_color.END))
         elif result.returncode == 0:
             print("{}  No DEVICE_ID defined for {}{}".format(console_color.CYAN, env["PIOENV"], console_color.END))
     except Exception as error:
