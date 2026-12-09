@@ -71,7 +71,7 @@ else {
 
 $appVersion = "$appMajor.$appMinor"
 $appVersion = "$appVersion.$appRev"
-& $PSScriptRoot/Build-ReleaseJson.ps1 Finish -Version $appVersion
+& $PSScriptRoot/Build-ReleaseJson.ps1 Finish -Version $appVersion -EtsXml "src/$($settings.releaseName).xml"
 
 
 # create dependency file

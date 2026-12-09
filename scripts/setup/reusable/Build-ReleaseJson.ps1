@@ -4,7 +4,7 @@
 #        from Build-Release-Preprocess.ps1, creates the file
 #    Build-ReleaseJson.ps1 AddProduct -PioEnv <pio-environment> -ProductName <product-name> ...
 #        from Build-Step.ps1, appends one firmware build to "binaries"
-#    Build-ReleaseJson.ps1 Finish -Version <app-version>
+#    Build-ReleaseJson.ps1 Finish -Version <app-version> [-EtsXml <src/xml-file>]
 #        from Build-Release-Postprocess.ps1, adds appId, version and build time
 #    Build-ReleaseJson.ps1 Check [-EtsXml <src/xml-file>]
 #        started by the developer, runs the checks of Init without a build and writes nothing:
@@ -27,6 +27,10 @@
 # BuildSuffix (ending with "-Dev" = dev, otherwise release), or from -AppRelease if op:ETS is not
 # readable.
 #
+# Binaries should be named <name>_<deviceId>[_<info>] (name of the application, DEVICE_ID; <info> is
+# optional for the variant Release and ends with the variant name, BuildSuffix without "-", otherwise,
+# e.g. Meter_REG1-Base, Meter_REG1-Base_Dev). Finish reports other names as NOTE.
+#
 # Problems are reported as ERROR (op:ETS not readable, the file has no beta and buildSuffixText),
 # WARNING (data is written, but without application data or contradicting op:ETS or the rules) or
 # NOTE (expected gap, e.g. an older OGM-HardwareConfig). This script never fails a build.
@@ -38,7 +42,7 @@ param (
   [ValidateSet("Init", "AddProduct", "Finish", "Check")]
   [string]$Step,
 
-  # Init, Check
+  # Init, Check (EtsXml also Finish)
   [string]$AppRelease,
   [string]$EtsXml,
 
@@ -260,6 +264,22 @@ function New-Release {
   return $release
 }
 
+# NOTE for binary names not following <name>_<deviceId>[_<info>]; needs application, op:ETS and deviceId
+function Test-BinaryNames($release) {
+  if ($null -eq $release.application) { return }
+  $ets = $null
+  try { $ets = Get-EtsAttributes } catch { }
+  $buildSuffix = Get-EtsValue $ets "BuildSuffix"
+  if ($null -eq $buildSuffix) { return }
+  $variantName = $buildSuffix.TrimStart("-")
+  $info = if ($variantName) { "_([A-Za-z0-9-]+-)?$([regex]::Escape($variantName))" } else { "(_[A-Za-z0-9-]+)?" }
+  $other = @($release.binaries | Where-Object { $_.deviceId -and $_.name -cnotmatch "^$([regex]::Escape("$($release.application.name)_$($_.deviceId)"))$info$" } | ForEach-Object { $_.name })
+  if ($other.Count -gt 0) {
+    $rule = "<name>_<deviceId>[_<info>]" + $(if ($variantName) { " with <info> ending in '$variantName'" } else { "" })
+    Write-Host "NOTE: binary names not following $($rule): $($other -join ', ')"
+  }
+}
+
 try {
   switch ($Step) {
     "Init" {
@@ -316,6 +336,7 @@ try {
       $release.built = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
       if ($null -ne $json.application) { $release.application = $json.application }
       $release.binaries = @($json.binaries)
+      Test-BinaryNames $release
       Write-ReleaseJson $release
       Write-Host "Finished $releaseJson" -ForegroundColor Blue
     }
