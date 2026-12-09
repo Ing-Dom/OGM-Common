@@ -252,7 +252,7 @@ function New-Release {
   elseif ($null -ne $buildSuffix) { $release.type = Get-TypeOf $buildSuffix }
   else { $release.type = Get-TypeOf "$AppRelease" }
   $buildSuffixText = Get-EtsValue $ets "BuildSuffixText"
-  if ($null -ne $buildSuffixText) { $release.buildSuffixText = $buildSuffixText }
+  if ($buildSuffixText) { $release.buildSuffixText = $buildSuffixText }  # empty: no suffix, field omitted
   $beta = Get-BetaState $ets
   if ($null -ne $beta) { $release.beta = $beta }
   if ($variant) { $release.application = $variant.application }
