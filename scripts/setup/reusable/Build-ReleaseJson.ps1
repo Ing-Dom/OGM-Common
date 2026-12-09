@@ -17,10 +17,10 @@
 # ending with "-Beta" in op:ETS.
 #
 # The applications are maintained centrally in OGM-HardwareConfig and read from the submodule
-# lib/OGM-HardwareConfig/applications/ (one file per repository, checked there by CI), never from
+# lib/OGM-HardwareConfig/applications/ (one file per application, checked there by CI), never from
 # the network. The application whose variants contain the AppId is embedded as "application"
-# (with "repo" of its file, without the header and without variants; if the AppId is in several
-# applications, the one without supersededBy) and the type is taken from its variant, i.e.
+# (without the header and without variants; if the AppId is in several applications, the one
+# without supersededBy) and the type is taken from its variant, i.e.
 #    "repo": "https://github.com/OpenKNX/OAM-RaumController", "name": "RaumController", ...
 #    "variants": { "0xA012": { "type": "release" }, "0xA011": { "type": "dev" } }
 # Without an entry there is no "application": productName is taken from op:ETS and the type from
@@ -170,18 +170,14 @@ function Get-BetaState($ets) {
 }
 
 # returns the applications with variants of lib/OGM-HardwareConfig/applications/ as
-# @{ file; repo; app }, read once
+# @{ file; app }, read once
 function Get-Applications {
   if ($null -eq $script:applications) {
     $script:applications = @()
     foreach ($file in Get-ChildItem -Path $appsDir -Filter "*.json" | Where-Object { $_.Name -ne "schema.json" }) {
       try { $data = Get-Content -Path $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json }
       catch { Write-Warn "$appsDir/$($file.Name) is no valid JSON and is ignored"; continue }
-      $list = @($data)
-      if ($null -ne $data.applications) { $list = @($data.applications) }
-      foreach ($app in $list) {
-        if ($app.variants) { $script:applications += @{ file = "$appsDir/$($file.Name)"; repo = $data.repo; app = $app } }
-      }
+      if ($data.variants) { $script:applications += @{ file = "$appsDir/$($file.Name)"; app = $data } }
     }
   }
   return $script:applications
@@ -211,10 +207,10 @@ function Get-AppVariant($ets) {
     return $null
   }
 
-  # application data: repo of the file and everything but the header and the variants
-  $application = [ordered]@{ repo = $selected.repo }
+  # application data: everything but the header and the variants
+  $application = [ordered]@{}
   foreach ($property in $app.PSObject.Properties) {
-    if (@('$schema', 'OpenKnxContentType', 'OpenKnxFormatVersion', 'repo', 'variants') -notcontains $property.Name) {
+    if (@('$schema', 'OpenKnxContentType', 'OpenKnxFormatVersion', 'variants') -notcontains $property.Name) {
       $application[$property.Name] = $property.Value
     }
   }
